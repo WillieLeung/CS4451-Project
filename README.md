@@ -36,26 +36,9 @@ pip install -r requirements.txt
 Run all scripts from the repo root, for example:
 
 ```
-python run_simulation.py
-```
-
-Run the tests with:
-
-```
-pytest
+python src/run_simulation.py
 ```
 
 ### API keys
 
 Keys are only needed once the real Lyria and language model calls are added. Copy `.env.example` to `.env` and fill in your own keys. Never commit `.env`.
-
-## Build plan
-
-- [ ] Search space and feedback record (`space.py`, `feedback.py`)
-- [ ] Two logistic regression models (`models.py`)
-- [ ] Controller and selection rule (`controller.py`)
-- [ ] Simulated listener and full loop with a stub generator
-- [ ] Lyria generator and prompt mapping
-- [ ] Context interpreter
-- [ ] Participant interface for the study
-- [ ] Analysis at 0, 8, and 20 interactions
