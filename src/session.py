@@ -1,0 +1,165 @@
+# Runs one real listening session in the terminal: generate a clip, play it,
+# ask the two yes/no questions, update the models, repeat. Then a blind final comparison.
+#
+#   python src/session.py --fake            # free test run with synthetic beeps
+#   python src/session.py --rounds 8        # real Lyria clips, shorter session
+#   python src/session.py                   # real Lyria clips, full 20 rounds
+#
+# Everything is saved to sessions/<timestamp>/ (clips + session.json).
+
+import argparse
+import json
+import platform
+import random
+import shutil
+import subprocess
+import sys
+from dataclasses import asdict
+from datetime import datetime
+from pathlib import Path
+
+from controller import Controller
+from feedback import Feedback
+from generator import FakeGenerator, GenerationError, LyriaGenerator
+from run_simulation import CHECKPOINTS, INITIAL_GUESS
+
+SESSIONS_DIR = Path("sessions")
+
+
+# Play a clip. On macOS afplay waits until the clip ends; elsewhere we open the
+# file in the default player and wait for the listener to press Enter.
+def play(path):
+    system = platform.system()
+    if system == "Darwin" and shutil.which("afplay"):
+        subprocess.run(["afplay", str(path)])
+        return
+    if system == "Windows":
+        import os
+        os.startfile(str(path))  # noqa: only exists on Windows
+    elif shutil.which("ffplay"):
+        subprocess.run(["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet", str(path)])
+        return
+    elif shutil.which("xdg-open"):
+        subprocess.Popen(["xdg-open", str(path)])
+    else:
+        print(f"  (couldn't find an audio player, open this file yourself: {path})")
+    input("  Press Enter when the clip has finished playing...")
+
+
+# Ask a yes/no question. 'r' replays the clip, 'q' quits (progress is saved).
+def ask(question, clip_path):
+    while True:
+        a = input(f"  {question} [y/n, r = replay, q = quit]: ").strip().lower()
+        if a in ("y", "yes"):
+            return True
+        if a in ("n", "no"):
+            return False
+        if a == "r":
+            play(clip_path)
+        elif a == "q":
+            raise KeyboardInterrupt
+        else:
+            print("  Please type y or n.")
+
+
+def listen_and_rate(generator, genre, intensity, out_path):
+    clip = generator.generate(genre, intensity, out_path)
+    print(f"  (generated in {clip.seconds_to_generate}s)")
+    play(clip.path)
+    enjoyed = ask("Did you find it pleasant to listen to?", clip.path)
+    appropriate = ask("Did it feel appropriate for the mood and situation you described?", clip.path)
+    return clip, enjoyed, appropriate
+
+
+def save(log, folder):
+    (folder / "session.json").write_text(json.dumps(log, indent=2, default=str))
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--fake", action="store_true", help="use free synthetic clips instead of Lyria")
+    ap.add_argument("--rounds", type=int, default=max(CHECKPOINTS), help="feedback rounds (default 20)")
+    ap.add_argument("--seed", type=int, default=None)
+    ap.add_argument("--no-final", action="store_true", help="skip the blind final comparison")
+    args = ap.parse_args()
+
+    checkpoints = [c for c in CHECKPOINTS if c <= args.rounds]
+    try:
+        generator = FakeGenerator() if args.fake else LyriaGenerator()
+    except GenerationError as e:
+        sys.exit(str(e))
+
+    folder = SESSIONS_DIR / datetime.now().strftime("%Y%m%d-%H%M%S")
+    folder.mkdir(parents=True)
+    controller = Controller(seed=args.seed)
+    rng = random.Random(args.seed)
+
+    print("\nDescribe how you feel and what you're doing right now.")
+    print("(This stays on this computer. It is NOT sent to the music generator.)")
+    log = {
+        "started": datetime.now().isoformat(timespec="seconds"),
+        "generator": generator.model,
+        "mood": input("  Mood: ").strip(),
+        "situation": input("  Situation: ").strip(),
+        "rounds_planned": args.rounds,
+        "rounds": [],
+        "checkpoint_choices": {0: list(INITIAL_GUESS)},  # 0 rounds = no personalization
+        "final": [],
+    }
+    save(log, folder)
+
+    try:
+        # ---- feedback rounds (same logic as run_simulation.py)
+        for round_num in range(1, args.rounds + 1):
+            if round_num == 1:
+                genre, intensity = INITIAL_GUESS
+            else:
+                genre, intensity = controller.next_choice()
+            print(f"\nRound {round_num}/{args.rounds}")
+            clip, enjoyed, appropriate = listen_and_rate(
+                generator, genre, intensity, folder / f"round{round_num:02d}_{genre}_{intensity}")
+            controller.update(Feedback(genre, intensity, enjoyed, appropriate))
+
+            entry = {"round": round_num, "enjoyed": enjoyed, "appropriate": appropriate, **asdict(clip)}
+            if round_num in checkpoints:
+                log["checkpoint_choices"][round_num] = list(controller.best_guess())
+                entry["checkpoint_choice"] = log["checkpoint_choices"][round_num]
+            log["rounds"].append(entry)
+            save(log, folder)
+
+        # ---- blind final comparison: a FRESH clip from each checkpoint's choice, in random order
+        if not args.no_final:
+            order = list(log["checkpoint_choices"].items())
+            rng.shuffle(order)
+            print(f"\nFinal part: {len(order)} new clips in random order. Rate each one the same way.")
+            for i, (cp, (genre, intensity)) in enumerate(order, 1):
+                print(f"\nFinal clip {i}/{len(order)}")
+                clip, enjoyed, appropriate = listen_and_rate(
+                    generator, genre, intensity, folder / f"final{i}")
+                log["final"].append({"checkpoint": cp, "enjoyed": enjoyed, "appropriate": appropriate,
+                                     "both": enjoyed and appropriate, **asdict(clip)})
+                save(log, folder)
+
+        log["completed"] = True
+        print("\nThanks, that's the end of the session!")
+    except KeyboardInterrupt:
+        log["completed"] = False
+        print("\nStopped early. Progress so far is saved.")
+    except GenerationError as e:
+        log["completed"] = False
+        log["error"] = str(e)
+        print(f"\nGeneration failed: {e}. Progress so far is saved.")
+    finally:
+        save(log, folder)
+        print(f"Session saved to {folder}/session.json")
+
+    # Results only make sense to show after the listener is done (keeps the final part blind)
+    if log["final"]:
+        print("\nResults by checkpoint (both = pleasant AND appropriate):")
+        for f in sorted(log["final"], key=lambda x: x["checkpoint"]):
+            print(f"  after {f['checkpoint']:>2} rounds: {f['genre']} / {f['intensity']}  "
+                  f"pleasant={f['enjoyed']}  appropriate={f['appropriate']}  both={f['both']}")
+
+
+if __name__ == "__main__":
+    main()
