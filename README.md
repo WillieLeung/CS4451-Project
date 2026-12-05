@@ -49,26 +49,6 @@ pytest
 
 Keys are only needed once the real Lyria and language model calls are added. Copy `.env.example` to `.env` and fill in your own keys. Never commit `.env`.
 
-## Project structure
-
-```
-space.py          genres, intensities, candidate grid, one-hot encoding
-feedback.py       one feedback record (genre, intensity, enjoyed, appropriate)
-models.py         enjoyment and appropriateness models
-controller.py     history, model updates, selection rule
-context.py        mood/situation text -> first guess
-prompts.py        (genre, intensity) -> Lyria text prompt
-generator.py      generator interface, stub generator, Lyria generator
-session.py        the feedback loop and checkpoints at 0, 8, 20
-simulate.py       simulated listener for testing without people
-run_simulation.py run the loop with the simulated listener
-run_study.py      run a session with a real participant
-analyze.py        compare results at 0, 8, and 20 interactions
-config.yaml       genres, intensities, checkpoints, random seed
-tests/            unit tests
-data/             session logs and audio (not committed)
-```
-
 ## Build plan
 
 - [ ] Search space and feedback record (`space.py`, `feedback.py`)
