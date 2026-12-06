@@ -56,6 +56,28 @@ class GenerationError(Exception):
     pass
 
 
+# When Lyria sends back no audio, collect whatever Google says about why
+def describe_empty(response, text_parts):
+    info = []
+    feedback = getattr(response, "prompt_feedback", None)
+    if feedback is not None:
+        info.append(f"prompt_feedback={feedback}")
+    candidates = getattr(response, "candidates", None) or []
+    if not candidates:
+        info.append("no candidates")
+    for i, c in enumerate(candidates):
+        info.append(f"candidate {i}: finish_reason={getattr(c, 'finish_reason', None)}")
+        msg = getattr(c, "finish_message", None)
+        if msg:
+            info.append(f"finish_message={msg}")
+        ratings = getattr(c, "safety_ratings", None)
+        if ratings:
+            info.append(f"safety_ratings={ratings}")
+    if text_parts:
+        info.append("text=" + " | ".join(t[:200] for t in text_parts))
+    return "; ".join(info) or "nothing (empty response)"
+
+
 class LyriaGenerator:
 
     def __init__(self, model=LYRIA_MODEL):
@@ -65,13 +87,16 @@ class LyriaGenerator:
         load_dotenv()  # reads GEMINI_API_KEY from the .env file in the repo root
         if not os.environ.get("GEMINI_API_KEY"):
             raise GenerationError("GEMINI_API_KEY is not set. Copy .env.example to .env and add your key.")
-        self.client = genai.Client()
+        self.client = genai.Client(http_options={"api_version": "v1beta"})
         self.model = model
 
     def generate(self, genre, intensity, out_path):
         prompt = build_prompt(genre, intensity)
         start = time.time()
-        response = self.client.models.generate_content(model=self.model, contents=prompt)
+        try:
+            response = self.client.models.generate_content(model=self.model, contents=prompt)
+        except Exception as e:  # billing, quota, wrong model name, network... show it briefly
+            raise GenerationError(f"Lyria API error: {e}") from e
 
         audio, text = None, []
         for part in response.parts or []:  # don't assume an order, check each part
@@ -80,7 +105,7 @@ class LyriaGenerator:
             elif part.inline_data is not None:
                 audio = part.inline_data.data
         if audio is None:
-            raise GenerationError("Lyria returned no audio (the prompt may have been blocked by a safety filter)")
+            raise GenerationError("Lyria returned no audio. Details from Google: " + describe_empty(response, text))
 
         out_path = Path(out_path).with_suffix(".mp3")
         out_path.parent.mkdir(parents=True, exist_ok=True)

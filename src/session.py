@@ -1,9 +1,11 @@
 # Runs one real listening session in the terminal: generate a clip, play it,
 # ask the two yes/no questions, update the models, repeat. Then a blind final comparison.
 #
-#   python src/session.py --fake            # free test run with synthetic beeps
-#   python src/session.py --rounds 8        # real Lyria clips, shorter session
-#   python src/session.py                   # real Lyria clips, full 20 rounds
+#   python src/session.py --fake                          # free test run with synthetic beeps
+#   python src/session.py --fake --interpreter keywords   # + free placeholder context interpreter
+#   python src/session.py --interpreter gemini --rounds 8 # real Lyria clips + Gemini interpreter
+#
+# --interpreter none (default) keeps the old behaviour: always start from INITIAL_GUESS.
 #
 # Everything is saved to sessions/<timestamp>/ (clips + session.json).
 
@@ -18,6 +20,7 @@ from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 
+from context import GeminiInterpreter, KeywordInterpreter, attach_context
 from controller import Controller
 from feedback import Feedback
 from generator import FakeGenerator, GenerationError, LyriaGenerator
@@ -26,8 +29,7 @@ from run_simulation import CHECKPOINTS, INITIAL_GUESS
 SESSIONS_DIR = Path("sessions")
 
 
-# Play a clip. On macOS afplay waits until the clip ends; elsewhere we open the
-# file in the default player and wait for the listener to press Enter.
+# Play a clip. Open the file in the default player and wait for the listener to press Enter.
 def play(path):
     system = platform.system()
     if system == "Darwin" and shutil.which("afplay"):
@@ -35,7 +37,7 @@ def play(path):
         return
     if system == "Windows":
         import os
-        os.startfile(str(path))  # noqa: only exists on Windows
+        os.startfile(str(path))
     elif shutil.which("ffplay"):
         subprocess.run(["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet", str(path)])
         return
@@ -81,12 +83,19 @@ def main():
     ap.add_argument("--rounds", type=int, default=max(CHECKPOINTS), help="feedback rounds (default 20)")
     ap.add_argument("--seed", type=int, default=None)
     ap.add_argument("--no-final", action="store_true", help="skip the blind final comparison")
+    ap.add_argument("--interpreter", choices=["none", "keywords", "gemini"], default="none",
+                    help="how to pick the starting direction from mood/situation")
+    ap.add_argument("--prior-strength", type=float, default=4.0,
+                    help="how long the context's starting assumption lasts (0 = only picks the first clip)")
     args = ap.parse_args()
 
     checkpoints = [c for c in CHECKPOINTS if c <= args.rounds]
     try:
         generator = FakeGenerator() if args.fake else LyriaGenerator()
-    except GenerationError as e:
+        interpreter = {"none": None, "keywords": KeywordInterpreter,
+                       "gemini": GeminiInterpreter}[args.interpreter]
+        interpreter = interpreter() if interpreter else None
+    except (GenerationError, RuntimeError) as e:
         sys.exit(str(e))
 
     folder = SESSIONS_DIR / datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -95,24 +104,42 @@ def main():
     rng = random.Random(args.seed)
 
     print("\nDescribe how you feel and what you're doing right now.")
-    print("(This stays on this computer. It is NOT sent to the music generator.)")
+    if args.interpreter == "gemini":
+        print("(This is sent to Google's Gemini to pick a starting style. It is NOT sent to the music generator.)")
+    else:
+        print("(This stays on this computer. It is NOT sent to the music generator.)")
+    mood = input("  Mood: ").strip()
+    situation = input("  Situation: ").strip()
+
     log = {
         "started": datetime.now().isoformat(timespec="seconds"),
         "generator": generator.model,
-        "mood": input("  Mood: ").strip(),
-        "situation": input("  Situation: ").strip(),
+        "mood": mood,
+        "situation": situation,
+        "interpreter": args.interpreter,
+        "prior_strength": args.prior_strength,
         "rounds_planned": args.rounds,
         "rounds": [],
-        "checkpoint_choices": {0: list(INITIAL_GUESS)},  # 0 rounds = no personalization
         "final": [],
     }
+
+    # Starting point: either the fixed INITIAL_GUESS, or the interpreter's top suggestion
+    if interpreter:
+        interpretation = interpreter.interpret(mood, situation)
+        log["interpretation"] = interpretation.to_dict()
+        attach_context(controller, interpretation, args.prior_strength)
+        first = (interpretation.directions[0].genre, interpretation.directions[0].intensity)
+    else:
+        first = INITIAL_GUESS
+    # 0 rounds = same context, no personal feedback (this is the baseline in the final comparison)
+    log["checkpoint_choices"] = {0: list(first)}
     save(log, folder)
 
     try:
         # ---- feedback rounds (same logic as run_simulation.py)
         for round_num in range(1, args.rounds + 1):
             if round_num == 1:
-                genre, intensity = INITIAL_GUESS
+                genre, intensity = first
             else:
                 genre, intensity = controller.next_choice()
             print(f"\nRound {round_num}/{args.rounds}")
