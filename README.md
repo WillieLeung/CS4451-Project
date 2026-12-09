@@ -164,10 +164,10 @@ Done:
 - Interactive session with checkpoints and blind final comparison (`session.py`)
 - Context interpreter with keyword placeholder and Gemini version, plus tests (`context.py`)
 - First real end-to-end run: Gemini interpreter + real Lyria clip working. Lyria uses the `v1beta` API; if it ever returns no audio, `generator.py` prints Google's reason.
+- Code version (git commit) recorded in each session log
 
 Still to do:
 
 - Analysis script that combines `sessions/*/session.json` into the 0 vs 8 vs 20 results (paired per listener)
 - Check that Lyria clips actually differ in intensity and stay recognizable in genre
 - Decide whether to train shared starting weights from development participants and freeze them for the final evaluation
-- Record the code version (git commit) in each session log
