@@ -35,6 +35,3 @@ class PreferenceModel:
             return self.fallback
         x = encode(genre, intensity).reshape(1, -1)
         return self.model.predict_proba(x)[0, 1]
-
-enjoyment_model = PreferenceModel("enjoyed")
-appropriateness_model = PreferenceModel("appropriate")

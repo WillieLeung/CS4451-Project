@@ -28,7 +28,6 @@ from run_simulation import CHECKPOINTS, INITIAL_GUESS
 
 SESSIONS_DIR = Path("sessions")
 
-
 # Play a clip. Open the file in the default player and wait for the listener to press Enter.
 def play(path):
     system = platform.system()
@@ -47,7 +46,6 @@ def play(path):
         print(f"  (couldn't find an audio player, open this file yourself: {path})")
     input("  Press Enter when the clip has finished playing...")
 
-
 # Ask a yes/no question. 'r' replays the clip, 'q' quits (progress is saved).
 def ask(question, clip_path):
     while True:
@@ -63,19 +61,27 @@ def ask(question, clip_path):
         else:
             print("  Please type y or n.")
 
-
 def listen_and_rate(generator, genre, intensity, out_path):
     clip = generator.generate(genre, intensity, out_path)
     print(f"  (generated in {clip.seconds_to_generate}s)")
     play(clip.path)
-    enjoyed = ask("Did you find it pleasant to listen to?", clip.path)
-    appropriate = ask("Did it feel appropriate for the mood and situation you described?", clip.path)
+    enjoyed = ask("Did you enjoy this clip?", clip.path)
+    appropriate = ask("Was this clip appropriate for your situation?", clip.path)
     return clip, enjoyed, appropriate
-
 
 def save(log, folder):
     (folder / "session.json").write_text(json.dumps(log, indent=2, default=str))
 
+def git_commit():
+    """Short commit hash of the code that ran this session ('-dirty' if uncommitted changes)."""
+    try:
+        h = subprocess.run(["git", "rev-parse", "--short", "HEAD"],
+                           capture_output=True, text=True, timeout=5).stdout.strip()
+        dirty = subprocess.run(["git", "status", "--porcelain"],
+                               capture_output=True, text=True, timeout=5).stdout.strip()
+        return (h + "-dirty") if h and dirty else (h or "unknown")
+    except Exception:
+        return "unknown"
 
 def main():
     ap = argparse.ArgumentParser()
@@ -113,6 +119,7 @@ def main():
 
     log = {
         "started": datetime.now().isoformat(timespec="seconds"),
+        "git_commit": git_commit(),
         "generator": generator.model,
         "mood": mood,
         "situation": situation,
@@ -186,7 +193,6 @@ def main():
         for f in sorted(log["final"], key=lambda x: x["checkpoint"]):
             print(f"  after {f['checkpoint']:>2} rounds: {f['genre']} / {f['intensity']}  "
                   f"pleasant={f['enjoyed']}  appropriate={f['appropriate']}  both={f['both']}")
-
 
 if __name__ == "__main__":
     main()

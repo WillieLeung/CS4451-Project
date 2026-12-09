@@ -162,15 +162,10 @@ def prior_scores(directions):
         scores[(g, i)] = p
     return scores
 
-
+# Wraps an existing PreferenceModel. Prediction is a blend of the fixed prior and
+# the learned model, and the prior's weight shrinks as answers come in: model_weight = n / (n + strength) (n = answers so far)
+# With strength 4: 0 answers = all prior, 4 answers = half and half, 20 answers = mostly learned. Strength 0 turns the prior off completely.
 class PriorBlendedModel:
-    """Wraps an existing PreferenceModel. Prediction is a blend of the fixed prior and
-    the learned model, and the prior's weight shrinks as answers come in:
-
-        model_weight = n / (n + strength)     (n = answers so far)
-
-    With strength 4: 0 answers = all prior, 4 answers = half and half, 20 answers = mostly learned.
-    strength 0 turns the prior off completely."""
 
     def __init__(self, model, prior, strength=4.0):
         self.model = model
@@ -194,6 +189,8 @@ class PriorBlendedModel:
 # Only appropriateness gets the prior: the situation says something about what FITS,
 # not about this person's taste, so enjoyment still starts neutral.
 def attach_context(controller, interpretation, strength=4.0):
+    if interpretation.used_fallback: # no usable suggestions
+        return controller
     controller.appropriateness = PriorBlendedModel(
         controller.appropriateness, prior_scores(interpretation.directions), strength)
     return controller

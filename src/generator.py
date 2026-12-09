@@ -17,6 +17,10 @@ from space import GENRES, INTENSITIES
 
 LYRIA_MODEL = "lyria-3-clip-preview"  # always makes 30 second clips
 
+# Attemps and wait time for Lyria API calls  
+ATTEMPTS = 2
+RETRY_WAIT_SECONDS = 2
+
 # Intensity means perceived energy, not just speed or loudness
 INTENSITY_PHRASES = {
     "low": "subdued, low-energy, restrained, sparse arrangement, soft dynamics",
@@ -93,10 +97,16 @@ class LyriaGenerator:
     def generate(self, genre, intensity, out_path):
         prompt = build_prompt(genre, intensity)
         start = time.time()
-        try:
-            response = self.client.models.generate_content(model=self.model, contents=prompt)
-        except Exception as e:  # billing, quota, wrong model name, network... show it briefly
-            raise GenerationError(f"Lyria API error: {e}") from e
+        response = None
+        for attempt in range(1, ATTEMPTS + 1):
+            try:
+                response = self.client.models.generate_content(model=self.model, contents=prompt)
+                break
+            except Exception as e:  # billing, quota, wrong model name, network...
+                if attempt == ATTEMPTS:
+                    raise GenerationError(f"Lyria API error: {e}") from e
+                print(f"  (Lyria call failed, retrying: {e})")
+                time.sleep(RETRY_WAIT_SECONDS)
 
         audio, text = None, []
         for part in response.parts or []:  # don't assume an order, check each part
