@@ -20,7 +20,7 @@ from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 
-from context import GeminiInterpreter, KeywordInterpreter, attach_context
+from context import Direction, GeminiInterpreter, Interpretation, KeywordInterpreter, attach_context
 from controller import Controller
 from feedback import Feedback
 from generator import FakeGenerator, GenerationError, LyriaGenerator
@@ -83,6 +83,30 @@ def git_commit():
     except Exception:
         return "unknown"
 
+def find_session(arg):
+    """A folder path, or 'last' for the most recent unfinished session."""
+    if arg != "last":
+        return Path(arg)
+    for path in sorted(SESSIONS_DIR.glob("*/session.json"), reverse=True):
+        if not json.loads(path.read_text()).get("completed"):
+            return path.parent
+    sys.exit("No unfinished sessions found.")
+
+
+def restore(folder, seed=None):
+    """Load a saved session and rebuild the controller by replaying its answers."""
+    log = json.loads((folder / "session.json").read_text())
+    log["checkpoint_choices"] = {int(k): v for k, v in log["checkpoint_choices"].items()}
+    controller = Controller(seed=seed)
+    saved = log.get("interpretation")
+    if saved:  # reuse the saved suggestions, no new Gemini call
+        interpretation = Interpretation([Direction(**d) for d in saved["directions"]],
+                                        saved["source"], saved.get("used_fallback", False))
+        attach_context(controller, interpretation, log["prior_strength"])
+    for r in log["rounds"]:
+        controller.update(Feedback(r["genre"], r["intensity"], r["enjoyed"], r["appropriate"]))
+    return log, controller
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--fake", action="store_true", help="use free synthetic clips instead of Lyria")
@@ -93,63 +117,85 @@ def main():
                     help="how to pick the starting direction from mood/situation")
     ap.add_argument("--prior-strength", type=float, default=4.0,
                     help="how long the context's starting assumption lasts (0 = only picks the first clip)")
+    ap.add_argument("--resume", metavar="FOLDER",
+                    help="continue an unfinished session: a folder path, or 'last' for the most recent one")
     args = ap.parse_args()
 
-    checkpoints = [c for c in CHECKPOINTS if c <= args.rounds]
+    resuming = args.resume is not None
+    if resuming:
+        folder = find_session(args.resume)
+        log, controller = restore(folder, args.seed)
+        if log.get("completed"):
+            sys.exit("That session is already complete.")
+        log.pop("error", None)
+        log["resumed"] = log.get("resumed", 0) + 1
+        rounds_total = log["rounds_planned"]
+        use_fake = log["generator"] == "fake"
+        print(f"Resuming {folder}: {len(log['rounds'])}/{rounds_total} rounds done, "
+              f"{len(log['final'])} final clips done.")
+    else:
+        rounds_total = args.rounds
+        use_fake = args.fake
+
+    checkpoints = [c for c in CHECKPOINTS if c <= rounds_total]
     try:
-        generator = FakeGenerator() if args.fake else LyriaGenerator()
-        interpreter = {"none": None, "keywords": KeywordInterpreter,
-                       "gemini": GeminiInterpreter}[args.interpreter]
-        interpreter = interpreter() if interpreter else None
+        generator = FakeGenerator() if use_fake else LyriaGenerator()
+        interpreter = None
+        if not resuming and args.interpreter != "none":
+            interpreter = {"keywords": KeywordInterpreter, "gemini": GeminiInterpreter}[args.interpreter]()
     except (GenerationError, RuntimeError) as e:
         sys.exit(str(e))
 
-    folder = SESSIONS_DIR / datetime.now().strftime("%Y%m%d-%H%M%S")
-    folder.mkdir(parents=True)
-    controller = Controller(seed=args.seed)
     rng = random.Random(args.seed)
 
-    print("\nDescribe how you feel and what you're doing right now.")
-    if args.interpreter == "gemini":
-        print("(This is sent to Google's Gemini to pick a starting style. It is NOT sent to the music generator.)")
-    else:
-        print("(This stays on this computer. It is NOT sent to the music generator.)")
-    mood = input("  Mood: ").strip()
-    situation = input("  Situation: ").strip()
+    if not resuming:
+        folder = SESSIONS_DIR / datetime.now().strftime("%Y%m%d-%H%M%S")
+        folder.mkdir(parents=True)
+        controller = Controller(seed=args.seed)
 
-    log = {
-        "started": datetime.now().isoformat(timespec="seconds"),
-        "git_commit": git_commit(),
-        "generator": generator.model,
-        "mood": mood,
-        "situation": situation,
-        "interpreter": args.interpreter,
-        "prior_strength": args.prior_strength,
-        "rounds_planned": args.rounds,
-        "rounds": [],
-        "final": [],
-    }
+        print("\nDescribe how you feel and what you're doing right now.")
+        if args.interpreter == "gemini":
+            print("(This is sent to Google's Gemini to pick a starting style. It is NOT sent to the music generator.)")
+        else:
+            print("(This stays on this computer. It is NOT sent to the music generator.)")
+        mood = input("  Mood: ").strip()
+        situation = input("  Situation: ").strip()
 
-    # Starting point: either the fixed INITIAL_GUESS, or the interpreter's top suggestion
-    if interpreter:
-        interpretation = interpreter.interpret(mood, situation)
-        log["interpretation"] = interpretation.to_dict()
-        attach_context(controller, interpretation, args.prior_strength)
-        first = (interpretation.directions[0].genre, interpretation.directions[0].intensity)
-    else:
-        first = INITIAL_GUESS
-    # 0 rounds = same context, no personal feedback (this is the baseline in the final comparison)
-    log["checkpoint_choices"] = {0: list(first)}
-    save(log, folder)
+        log = {
+            "started": datetime.now().isoformat(timespec="seconds"),
+            "git_commit": git_commit(),
+            "generator": generator.model,
+            "mood": mood,
+            "situation": situation,
+            "interpreter": args.interpreter,
+            "prior_strength": args.prior_strength,
+            "rounds_planned": rounds_total,
+            "rounds": [],
+            "final": [],
+        }
+
+        # Starting point: either the fixed INITIAL_GUESS, or the interpreter's top suggestion
+        if interpreter:
+            interpretation = interpreter.interpret(mood, situation)
+            log["interpretation"] = interpretation.to_dict()
+            attach_context(controller, interpretation, args.prior_strength)
+            first = (interpretation.directions[0].genre, interpretation.directions[0].intensity)
+        else:
+            first = INITIAL_GUESS
+        # 0 rounds = same context, no personal feedback (this is the baseline in the final comparison)
+        log["checkpoint_choices"] = {0: list(first)}
+        save(log, folder)
+
+    first = tuple(log["checkpoint_choices"][0])
 
     try:
-        # ---- feedback rounds (same logic as run_simulation.py)
-        for round_num in range(1, args.rounds + 1):
+        # ---- feedback rounds (continue after the last saved round)
+        for round_num in range(len(log["rounds"]) + 1, rounds_total + 1):
             if round_num == 1:
                 genre, intensity = first
             else:
                 genre, intensity = controller.next_choice()
-            print(f"\nRound {round_num}/{args.rounds}")
+            print(f"\nRound {round_num}/{rounds_total}")
             clip, enjoyed, appropriate = listen_and_rate(
                 generator, genre, intensity, folder / f"round{round_num:02d}_{genre}_{intensity}")
             controller.update(Feedback(genre, intensity, enjoyed, appropriate))
@@ -163,10 +209,20 @@ def main():
 
         # ---- blind final comparison: a FRESH clip from each checkpoint's choice, in random order
         if not args.no_final:
-            order = list(log["checkpoint_choices"].items())
-            rng.shuffle(order)
-            print(f"\nFinal part: {len(order)} new clips in random order. Rate each one the same way.")
-            for i, (cp, (genre, intensity)) in enumerate(order, 1):
+            if "final_order" not in log:  # save the order so a resumed session keeps it
+                order = list(log["checkpoint_choices"].keys())
+                rng.shuffle(order)
+                log["final_order"] = order
+                save(log, folder)
+            order = log["final_order"]
+            done = len(log["final"])
+            if done == 0:
+                print(f"\nFinal part: {len(order)} new clips in random order. Rate each one the same way.")
+            else:
+                print("\nContinuing the final part.")
+            for i in range(done + 1, len(order) + 1):
+                cp = order[i - 1]
+                genre, intensity = log["checkpoint_choices"][cp]
                 print(f"\nFinal clip {i}/{len(order)}")
                 clip, enjoyed, appropriate = listen_and_rate(
                     generator, genre, intensity, folder / f"final{i}")
@@ -179,20 +235,22 @@ def main():
     except KeyboardInterrupt:
         log["completed"] = False
         print("\nStopped early. Progress so far is saved.")
+        print(f"Continue later with: python src/session.py --resume {folder}")
     except GenerationError as e:
         log["completed"] = False
         log["error"] = str(e)
         print(f"\nGeneration failed: {e}. Progress so far is saved.")
+        print(f"Continue later with: python src/session.py --resume {folder}")
     finally:
         save(log, folder)
         print(f"Session saved to {folder}/session.json")
 
     # Results only make sense to show after the listener is done (keeps the final part blind)
-    if log["final"]:
-        print("\nResults by checkpoint (both = pleasant AND appropriate):")
+    if log["final"] and log.get("completed"):
+        print("\nResults by checkpoint (both = enjoyed AND appropriate):")
         for f in sorted(log["final"], key=lambda x: x["checkpoint"]):
             print(f"  after {f['checkpoint']:>2} rounds: {f['genre']} / {f['intensity']}  "
-                  f"pleasant={f['enjoyed']}  appropriate={f['appropriate']}  both={f['both']}")
-
+                  f"enjoyed={f['enjoyed']}  appropriate={f['appropriate']}  both={f['both']}")
+            
 if __name__ == "__main__":
     main()

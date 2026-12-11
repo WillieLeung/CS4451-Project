@@ -43,6 +43,7 @@ src/
   generator.py       LyriaGenerator (real clips) and FakeGenerator (free synthetic beeps)
   context.py         KeywordInterpreter, GeminiInterpreter, and the starting-assumption rule
   session.py         real interactive listening session in the terminal
+  analyze.py         analyzes and compares the results of 0, 8, 20 checkpoints over all valid sessions
 tests/
   test_context.py    tests for the context interpreter (no API calls)
 sessions/            saved session logs and clips (not committed)
@@ -118,6 +119,8 @@ python src/session.py --fake --interpreter keywords --rounds 8  # free: + placeh
 python src/session.py --fake --interpreter gemini --rounds 8    # real Gemini, fake music (no Lyria cost)
 python src/session.py --interpreter gemini --rounds 1 --no-final  # one real Lyria clip (~$0.04)
 python src/session.py --interpreter gemini                      # full real session (20 rounds + 3 finals)
+python src/session.py --resume last                             # continue last session if you want to break or if there
+                                                                # is an API error 
 ```
 
 | Option | What it does |
@@ -134,6 +137,13 @@ During a session, answer `y` or `n`. Type `r` to replay the clip or `q` to quit 
 Each session is saved to `sessions/<date-time>/`: the clips plus `session.json` with the mood and situation, the interpreter's suggestions, every round's answers, the checkpoint picks, and the final ratings. The final results are only printed after the listener is done, so the comparison stays blind.
 
 **Cost of a full real session:** 20 rounds + 3 final clips = 23 Lyria clips, about $0.92 USD. Use `--rounds 8` while developing.
+
+## Analysis
+
+```
+python src/analyze.py         # analyze the results
+python src/analyze.py --plot  # plot to compare results of the different checkpoints
+```
 
 ## The starting-assumption rule
 
@@ -162,12 +172,8 @@ Done:
 - Search space, two logistic regression models, controller, simulated listener, simulation
 - Lyria generator (`generator.py`) and free fake generator
 - Interactive session with checkpoints and blind final comparison (`session.py`)
+- Ability to resume a session if you quit or if there is an API error 
 - Context interpreter with keyword placeholder and Gemini version, plus tests (`context.py`)
 - First real end-to-end run: Gemini interpreter + real Lyria clip working. Lyria uses the `v1beta` API; if it ever returns no audio, `generator.py` prints Google's reason.
 - Code version (git commit) recorded in each session log
-
-Still to do:
-
 - Analysis script that combines `sessions/*/session.json` into the 0 vs 8 vs 20 results (paired per listener)
-- Check that Lyria clips actually differ in intensity and stay recognizable in genre
-- Decide whether to train shared starting weights from development participants and freeze them for the final evaluation

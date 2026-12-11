@@ -4,3 +4,4 @@ pyyaml>=6.0
 pytest>=8.0
 google-genai
 python-dotenv
+matplotlib>=3.8
