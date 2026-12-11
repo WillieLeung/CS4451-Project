@@ -36,7 +36,7 @@ class Interpretation:
         return asdict(self)
 
 
-DEFAULT_DIRECTION = Direction("pop", "medium", "default starting point, no usable suggestion")
+DEFAULT_DIRECTION = Direction("pop", "low", "default starting point, no usable suggestion")
 
 
 # Keep only valid, non-duplicate directions. Never trust model output blindly.
@@ -70,7 +70,7 @@ class KeywordInterpreter:
 
     def interpret(self, mood, situation):
         text = f"{mood} {situation}".lower()
-        intensity = "medium"
+        intensity = "low"
         for level, words in self.INTENSITY_WORDS.items():
             if any(w in text for w in words):
                 intensity = level
