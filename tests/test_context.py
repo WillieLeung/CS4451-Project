@@ -28,7 +28,7 @@ def test_keyword_interpreter():
 
 def test_prior_scores_rank_order():
     p = prior_scores([Direction("classical", "low"), Direction("electronic", "high")])
-    assert p[("classical", "low")] > p[("electronic", "high")] > p[("classical", "high")] > p[("rock", "medium")]
+    assert p[("classical", "low")] > p[("electronic", "high")] > p[("classical", "high")] > p[("rock", "low")]
     assert set(p) == set(CANDIDATES)
 
 class ConstantModel:
@@ -77,11 +77,11 @@ def make_gemini(parsed=None, text="", error=None):
 def test_gemini_parsed_response():
     g = make_gemini()
     parsed = g._schema(directions=[{"genre": "classical", "intensity": "low", "reason": "calm focus"},
-                                   {"genre": "electronic", "intensity": "medium", "reason": "steady"}])
+                                   {"genre": "electronic", "intensity": "low", "reason": "steady"}])
     g = make_gemini(parsed=parsed)
     out = g.interpret("stressed", "studying")
     assert not out.used_fallback
-    assert [(d.genre, d.intensity) for d in out.directions] == [("classical", "low"), ("electronic", "medium")]
+    assert [(d.genre, d.intensity) for d in out.directions] == [("classical", "low"), ("electronic", "low")]
 
 def test_gemini_text_fallback_and_errors():
     text = '{"directions": [{"genre": "rock", "intensity": "high", "reason": "x"}]}'
@@ -91,5 +91,5 @@ def test_gemini_text_fallback_and_errors():
 
 def test_fallback_interpretation_adds_no_prior():
     c = Controller(epsilon = 0, seed = 0)
-    attach_context(c, Interpretation([Direction("pop", "medium")], "test", used_fallback=True))
+    attach_context(c, Interpretation([Direction("pop", "low")], "test", used_fallback=True))
     assert not isinstance(c.appropriateness, PriorBlendedModel)
